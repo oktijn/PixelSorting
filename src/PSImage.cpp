@@ -20,18 +20,16 @@ void PSImage::load(std::string fileName) {
 	currentFileName = fileName;
 }
 
-void PSImage::setFromMat(cv::Mat cvImg) {
-	ofImg.clear();
-	ofImg.resize(cvImg.cols, cvImg.rows);
-	ofImg.setFromPixels(cvImg.data, cvImg.cols, cvImg.rows, OF_IMAGE_COLOR_ALPHA);
-	imagePixels = ofImg.getPixels();
+void PSImage::setFromMat(const cv::Mat& bgrFrame) {
+	imagePixels.allocate(bgrFrame.cols, bgrFrame.rows, OF_PIXELS_RGBA);
+	cv::Mat rgba(bgrFrame.rows, bgrFrame.cols, CV_8UC4, imagePixels.getData());
+	cv::cvtColor(bgrFrame, rgba, cv::COLOR_BGR2RGBA);
+	ofImg.setFromPixels(imagePixels);
 
-	unrotatedWidth = cvImg.cols;
-	unrotatedHeight = cvImg.rows;
+	unrotatedWidth = bgrFrame.cols;
+	unrotatedHeight = bgrFrame.rows;
 	paddingAddedToImage = false;
 	currentImageAngle = 0;
-	imageAnchorX = 0;
-	imageAnchorY = 0;
 	xPadding = 0;
 	yPadding = 0;
 }
@@ -63,12 +61,8 @@ void PSImage::rotateImage(int angle) {
 		return;
 	}
 	std::chrono::steady_clock::time_point rotateStart = std::chrono::high_resolution_clock::now();
-	int size = ofImg.getWidth() * ofImg.getHeight();
-	int bpp = imagePixels.getBytesPerPixel();
-	cv::Mat src;
-	src = cv::Mat_<cv::Vec4b>(ofImg.getHeight(), ofImg.getWidth());
-	src.data = imagePixels.getData();
-	cvtColor(src, src, cv::COLOR_RGBA2BGRA);
+	const cv::Mat src(static_cast<int>(imagePixels.getHeight()),
+		static_cast<int>(imagePixels.getWidth()), CV_8UC4, imagePixels.getData());
 
 	// get rotation matrix for rotating the image around its center in pixel coordinates
 	cv::Point2f center((src.cols - 1) / 2.0, (src.rows - 1) / 2.0);
@@ -81,7 +75,7 @@ void PSImage::rotateImage(int angle) {
 		boxSize = src.size();
 	}
 	else {
-		int diagonal = (int)sqrt(src.cols * src.cols + src.rows * src.rows);
+		int diagonal = static_cast<int>(std::hypot(src.cols, src.rows));
 		boxSize = cv::Size(diagonal, diagonal);
 		this->xPadding = (boxSize.width - src.size().width) / 2;
 		this->yPadding = (boxSize.height - src.size().height) / 2;
@@ -95,10 +89,8 @@ void PSImage::rotateImage(int angle) {
 	// WarpAffine is a very useful function but will cause the resulting image to be slightly blurry if not rotated at right angles
 	cv::warpAffine(src, dst, rot, boxSize, cv::INTER_CUBIC);
 
-	cvtColor(dst, dst, cv::COLOR_BGRA2RGBA);
-	ofImg.resize(dst.cols, dst.rows);
-	ofImg.setFromPixels(dst.data, dst.cols, dst.rows, OF_IMAGE_COLOR_ALPHA);
-	imagePixels = ofImg.getPixels();
+	imagePixels.setFromPixels(dst.data, dst.cols, dst.rows, OF_PIXELS_RGBA);
+	ofImg.setFromPixels(imagePixels);
 
 	currentImageAngle = angle;
 

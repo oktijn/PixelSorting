@@ -34,6 +34,8 @@ This application uses [OpenFrameworks](https://openframeworks.cc/) and c++ for t
 
 ### Installation and Usage
 
+For the patched Windows x64 build, see [launch instructions and video export results](docs/windows-video-patch.md).
+
 You can find installation instructions and documentation [here](https://davidmclaughlin208.github.io/PixelSorting/index.html)!
 
 Also, I have made videos you can follow along with for installation and a feature walkthough video [here](https://youtube.com/playlist?list=PLmmjw91hk5iWjPQqv2EueRfAAFfbJiTAz).

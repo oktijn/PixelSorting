@@ -47,12 +47,12 @@ public:
 	void setup();
 	void update();
 	void draw();
+	void exit() override;
 
 	void drawArrows();
 	void createPolyLine();
 
 	void rotateImage(int angle, bool paddingAddedToImage);
-	void saveFrameToVideo();
 	void start(ofxDatGuiButtonEvent e);
 	void revertChanges(ofxDatGuiButtonEvent e);
 	void maskToolToggleClicked(ofxDatGuiButtonEvent e);
@@ -171,12 +171,6 @@ public:
 	int threadCount = 30;
 	int pixelTransferThreadCount = 14;
 
-	cv::VideoWriter videoWriter;
-	// https://docs.opencv.org/3.4/d4/d15/group__videoio__flags__base.html#gaeb8dd9c89c10a5c63c139bf7c4f5704d
-	cv::VideoCapture videoPlayerCv;
-	cv::Mat cvImg;
-	//ofImage ofImg;
-
 	std::chrono::steady_clock::time_point timeStart = std::chrono::high_resolution_clock::now();
 	std::chrono::steady_clock::time_point timeEnd = std::chrono::high_resolution_clock::now();
 
@@ -230,4 +224,19 @@ public:
 	ofColor averageColorOfImage;
 
 	std::string versionNumber = "0.1.1";
+
+private:
+	void openVideo(const std::string& fileName);
+	bool readVideoFrame();
+	void startVideo();
+	void advanceVideo();
+	void saveFrameToVideo();
+	void releaseVideo();
+	void finishSort(const std::string& status);
+
+	cv::VideoCapture videoPlayerCv;
+	cv::VideoWriter videoWriter;
+	cv::Mat videoFrameBgr;
+	int expectedVideoFrames = 0;
+	int writtenVideoFrames = 0;
 };

@@ -11,10 +11,9 @@ public:
 	void calculateImageAnchorPoints(int maxWidth, int maxHeight, int guiHeight);
 	void rotateImage(int angle);
 	void save(std::string timestampedFileName);
-	void setFromMat(cv::Mat cvImg);
+	void setFromMat(const cv::Mat& bgrFrame);
 	void init(std::string imagesPath);
 
-	cv::Mat cvImg;
 	ofImage ofImg;
 	ofFilePath filePath;
 	ofPixels imagePixels;

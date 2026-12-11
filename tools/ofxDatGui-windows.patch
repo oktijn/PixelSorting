@@ -1,0 +1,69 @@
+diff --git a/src/components/ofxDatGuiScrollView.h b/src/components/ofxDatGuiScrollView.h
+index 9b45619..8468c4a 100644
+--- a/src/components/ofxDatGuiScrollView.h
++++ b/src/components/ofxDatGuiScrollView.h
+@@ -202,6 +202,12 @@ class ofxDatGuiScrollView : public ofxDatGuiComponent {
+             if (mAutoHeight) autoSize();
+         }
+     
++        void setNumVisible(int count)
++        {
++            mNumVisible = std::max(1, count);
++            autoSize();
++        }
++
+         void setHeight(int height)
+         {
+             mAutoHeight = false;
+diff --git a/src/components/ofxDatGuiTextInputField.h b/src/components/ofxDatGuiTextInputField.h
+index bab96f5..320953c 100644
+--- a/src/components/ofxDatGuiTextInputField.h
++++ b/src/components/ofxDatGuiTextInputField.h
+@@ -203,7 +203,7 @@ class ofxDatGuiTextInputField : public ofxDatGuiInteractiveObject{
+             } else if (key == OF_KEY_LEFT) {
+                 setCursorIndex(max( (int) mCursorIndex - 1, 0));
+             } else if (key == OF_KEY_RIGHT) {
+-                setCursorIndex(min( mCursorIndex + 1, (unsigned int) mText.size()));
++                setCursorIndex(std::min( mCursorIndex + 1, (unsigned int) mText.size()));
+             } else {
+             // insert character at cursor position //
+                 setText(mText.substr(0, mCursorIndex) + (char)key + mText.substr(mCursorIndex));
+diff --git a/src/core/ofxDatGuiComponent.cpp b/src/core/ofxDatGuiComponent.cpp
+index 73e8077..b7dd79c 100644
+--- a/src/core/ofxDatGuiComponent.cpp
++++ b/src/core/ofxDatGuiComponent.cpp
+@@ -85,7 +85,7 @@ ofxDatGuiType ofxDatGuiComponent::getType()
+ 
+ const ofxDatGuiTheme* ofxDatGuiComponent::getTheme()
+ {
+-    if (theme == nullptr) theme = make_unique<ofxDatGuiTheme>(true);
++    if (theme == nullptr) theme = std::make_unique<ofxDatGuiTheme>(true);
+     return theme.get();
+ }
+ 
+diff --git a/src/core/ofxDatGuiComponent.h b/src/core/ofxDatGuiComponent.h
+index c301e16..2ce8f20 100644
+--- a/src/core/ofxDatGuiComponent.h
++++ b/src/core/ofxDatGuiComponent.h
+@@ -171,7 +171,7 @@ class ofxDatGuiComponent : public ofxDatGuiInteractiveObject
+     
+     private:
+     
+-        static unique_ptr<ofxDatGuiTheme> theme;
++        static std::unique_ptr<ofxDatGuiTheme> theme;
+     
+ };
+ 
+diff --git a/src/ofxDatGui.h b/src/ofxDatGui.h
+index 777a92d..37f3a31 100644
+--- a/src/ofxDatGui.h
++++ b/src/ofxDatGui.h
+@@ -128,7 +128,7 @@ class ofxDatGui : public ofxDatGuiInteractiveObject
+         vector<ofxDatGuiComponent*> trash;
+         static ofxDatGui* mActiveGui;
+         static vector<ofxDatGui*> mGuis;
+-        static unique_ptr<ofxDatGuiTheme> theme;
++        static std::unique_ptr<ofxDatGuiTheme> theme;
+     
+         void init();
+         void layoutGui();

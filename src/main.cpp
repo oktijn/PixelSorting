@@ -11,6 +11,6 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     HICON hMyIcon = LoadIcon(hInstance, MAKEINTRESOURCE(IDI_ICON1));
     SendMessage(hwnd, WM_SETICON, ICON_BIG, (LPARAM)hMyIcon);
     // this kicks off the running of my app
-    ofRunApp(new ofApp());
+    return ofRunApp(new ofApp());
 
 }

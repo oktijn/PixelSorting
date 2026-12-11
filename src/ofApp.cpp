@@ -1,5 +1,13 @@
 #include "ofApp.h"
+#include <algorithm>
+#include <cmath>
+#include <future>
+#include <limits>
 #include <random>
+#include <stdexcept>
+
+using std::max;
+using std::min;
 
 std::string ofApp::BRIGHTNESS = "Brightness";
 std::string ofApp::LIGHTNESS = "Lightness";
@@ -21,29 +29,6 @@ std::string ofApp::IDLE = "Idle";
 std::string ofApp::IMAGES_DIRECTORY = "images";
 std::string ofApp::MASKS_DIRECTORY = "images/masks";
 std::string ofApp::DELIM = "/";
-
-string type2str(int type) {
-	string r;
-
-	uchar depth = type & CV_MAT_DEPTH_MASK;
-	uchar chans = 1 + (type >> CV_CN_SHIFT);
-
-	switch (depth) {
-	case CV_8U:  r = "8U"; break;
-	case CV_8S:  r = "8S"; break;
-	case CV_16U: r = "16U"; break;
-	case CV_16S: r = "16S"; break;
-	case CV_32S: r = "32S"; break;
-	case CV_32F: r = "32F"; break;
-	case CV_64F: r = "64F"; break;
-	default:     r = "User"; break;
-	}
-
-	r += "C";
-	r += (chans + '0');
-
-	return r;
-}
 
 struct BrightnessComparator {
 	bool operator() (ofColor i, ofColor j) { return (i.getBrightness() < j.getBrightness()); }
@@ -299,20 +284,31 @@ void ofApp::update() {
 	directoryRefreshCounter++;
 	if (started) {
 		infoPanel->setActiveStatus("Sorting");
-		vector<std::thread> threadList;
-		for (int i = 0; i < threadCount; i++) {
-			threadList.push_back(std::thread(pixelSortRow, sortingIndex, psImage->ofImg.getWidth(), psImage->ofImg.getHeight(), std::ref(psImage->imagePixels), std::ref(maskPixels), currentlySelectedSortParameter, threshold, upperThreshold, useMask, maskThreshold, psImage->currentImageAngle, psImage->xPadding, psImage->yPadding, falloffChance, currentlySelectedSortType));
-			sortingIndex += 1;
+		try {
+			// Futures wait during stack unwind if starting or running a row fails.
+			vector<std::future<void>> rows;
+			rows.reserve(threadCount);
+			for (int i = 0; i < threadCount; i++) {
+				rows.push_back(std::async(std::launch::async, pixelSortRow, sortingIndex,
+					psImage->ofImg.getWidth(), psImage->ofImg.getHeight(), std::ref(psImage->imagePixels),
+					std::ref(maskPixels), currentlySelectedSortParameter, threshold, upperThreshold,
+					useMask, maskThreshold, psImage->currentImageAngle, psImage->xPadding,
+					psImage->yPadding, falloffChance, currentlySelectedSortType));
+				sortingIndex += 1;
 
-			if (sortingIndex >= psImage->ofImg.getHeight() - 1) {
-				sortingIndex = 0;
-				sortComplete = true;
-				
-				break;
+				if (sortingIndex >= psImage->ofImg.getHeight() - 1) {
+					sortingIndex = 0;
+					sortComplete = true;
+					break;
+				}
 			}
-		}
-		for (int i = 0; i < threadList.size(); i++) {
-			threadList[i].join();
+			for (auto& row : rows) {
+				row.get();
+			}
+		} catch (const std::exception& error) {
+			ofLogError("Pixel Sortium") << "Row sorting failed: " << error.what();
+			finishSort("Sorting failed");
+			return;
 		}
 		psImage->ofImg.setFromPixels(psImage->imagePixels);
 		if (sortComplete) {
@@ -337,31 +333,7 @@ void ofApp::update() {
 				infoPanel->setActiveStatus(IDLE);
 			}
 			else if (currentMode == Mode::Video) {
-				saveFrameToVideo();
-				if (videoPlayerCv.get(cv::CAP_PROP_POS_FRAMES) == videoPlayerCv.get(cv::CAP_PROP_FRAME_COUNT)) {
-					videoPlayerCv.release();
-					videoWriter.release();
-					started = false;
-					sortButton->setLabel(SORTBUTTONTITLE);
-					std::cout << "Completed sorting video" << std::endl;
-					infoPanel->setActiveStatus(IDLE);
-				}
-				else {
-					videoPlayerCv >> cvImg;
-					cvtColor(cvImg, cvImg, cv::COLOR_BGR2RGBA);
-					
-					psImage->ofImg.clear();
-					psImage->ofImg.resize(cvImg.cols, cvImg.rows);
-					psImage->ofImg.setFromPixels(cvImg.data, cvImg.cols, cvImg.rows, OF_IMAGE_COLOR_ALPHA);
-					psImage->imagePixels = psImage->ofImg.getPixels();
-					psImage->currentImageAngle = 0;
-					psImage->paddingAddedToImage = false;
-					
-					psImage->rotateImage(angle);
-					
-					timeStart = std::chrono::high_resolution_clock::now();
-					infoPanel->setFrameCounter(videoPlayerCv.get(cv::CAP_PROP_POS_FRAMES), videoPlayerCv.get(cv::CAP_PROP_FRAME_COUNT));
-				}
+				advanceVideo();
 			}
 		}
 
@@ -377,6 +349,96 @@ void ofApp::update() {
 	datMaskPanel->update();
 }
 
+void ofApp::openVideo(const std::string& fileName) {
+	if (!videoPlayerCv.open(imagesPath + fileName, cv::CAP_FFMPEG)) {
+		throw std::runtime_error("Could not open video: " + fileName);
+	}
+
+	const auto frameCount = videoPlayerCv.get(cv::CAP_PROP_FRAME_COUNT);
+	expectedVideoFrames = frameCount > 0 && frameCount <= std::numeric_limits<int>::max()
+		? static_cast<int>(frameCount) : 0;
+}
+
+bool ofApp::readVideoFrame() {
+	if (!videoPlayerCv.read(videoFrameBgr) || videoFrameBgr.empty()) {
+		return false;
+	}
+	if (videoFrameBgr.type() != CV_8UC3) {
+		throw std::runtime_error("The decoder did not return an 8-bit BGR frame");
+	}
+	if (writtenVideoFrames > 0 && (videoFrameBgr.cols != psImage->unrotatedWidth
+		|| videoFrameBgr.rows != psImage->unrotatedHeight)) {
+		throw std::runtime_error("Video dimensions changed during export");
+	}
+	return true;
+}
+
+void ofApp::startVideo() {
+	try {
+		openVideo(currentFileName);
+		const double fps = videoPlayerCv.get(cv::CAP_PROP_FPS);
+		if (!std::isfinite(fps) || fps <= 0) {
+			throw std::runtime_error("The video does not report a valid frame rate");
+		}
+		if (!readVideoFrame()) {
+			throw std::runtime_error("The first video frame could not be decoded");
+		}
+		if (videoFrameBgr.cols != psImage->unrotatedWidth || videoFrameBgr.rows != psImage->unrotatedHeight) {
+			throw std::runtime_error("Video dimensions changed since preview. Reload the video");
+		}
+		if (videoFrameBgr.cols % 2 != 0 || videoFrameBgr.rows % 2 != 0) {
+			throw std::runtime_error("MP4 export requires even frame dimensions");
+		}
+
+		psImage->setFromMat(videoFrameBgr);
+		psImage->rotateImage(angle);
+
+		auto output = std::filesystem::path(imagesPath + getTimeStampedFileName(currentFileName, ".mp4", ""));
+		const auto baseName = output.stem().string();
+		for (int suffix = 1; std::filesystem::exists(output); ++suffix) {
+			output.replace_filename(baseName + "-" + ofToString(suffix) + ".mp4");
+		}
+		if (!videoWriter.open(output.string(), cv::CAP_FFMPEG, cv::VideoWriter::fourcc('m', 'p', '4', 'v'),
+			fps, videoFrameBgr.size())) {
+			throw std::runtime_error("Could not create the video export: " + output.string());
+		}
+		infoPanel->setActiveStatus("Sorting");
+		infoPanel->setFrameCounter(1, expectedVideoFrames);
+		sortButton->setLabel("Stop");
+		timeStart = std::chrono::high_resolution_clock::now();
+		started = true;
+	} catch (const std::exception& error) {
+		ofLogError("Pixel Sortium") << error.what();
+		finishSort(error.what());
+	}
+}
+
+void ofApp::advanceVideo() {
+	try {
+		saveFrameToVideo();
+		++writtenVideoFrames;
+		// Container frame counts are progress estimates. Only a read determines EOF.
+		if (!readVideoFrame()) {
+			if (writtenVideoFrames < expectedVideoFrames) {
+				const auto status = "Video ended at frame " + ofToString(writtenVideoFrames);
+				ofLogWarning("Pixel Sortium") << status << " of " << expectedVideoFrames;
+				finishSort(status);
+			} else {
+				ofLogNotice("Pixel Sortium") << "Completed video export (" << writtenVideoFrames << " frames)";
+				finishSort(IDLE);
+			}
+			return;
+		}
+		psImage->setFromMat(videoFrameBgr);
+		psImage->rotateImage(angle);
+		timeStart = std::chrono::high_resolution_clock::now();
+		infoPanel->setFrameCounter(writtenVideoFrames + 1, expectedVideoFrames);
+	} catch (const std::exception& error) {
+		ofLogError("Pixel Sortium") << "Video export failed: " << error.what();
+		finishSort("Video export failed");
+	}
+}
+
 void ofApp::saveFrameToVideo() {
 	infoPanel->setActiveStatus("Saving Frame To Video");
 	if (psImage->currentImageAngle != 0) {
@@ -384,16 +446,38 @@ void ofApp::saveFrameToVideo() {
 		int originalImageX = psImage->ofImg.getWidth() / 2 - psImage->unrotatedWidth / 2;
 		int originalImageY = psImage->ofImg.getHeight() / 2 - psImage->unrotatedHeight / 2;
 		psImage->imagePixels.crop(originalImageX, originalImageY, psImage->unrotatedWidth, psImage->unrotatedHeight);
-		psImage->ofImg.resize(psImage->imagePixels.getWidth(), psImage->imagePixels.getHeight());
 		psImage->ofImg.setFromPixels(psImage->imagePixels);
 	}
 
+	const cv::Mat rgba(static_cast<int>(psImage->imagePixels.getHeight()),
+		static_cast<int>(psImage->imagePixels.getWidth()), CV_8UC4, psImage->imagePixels.getData());
+	if (rgba.size() != videoFrameBgr.size()) {
+		throw std::runtime_error("Sorted frame does not match the video dimensions");
+	}
+	// The capture buffer is free once RGBA has been populated. Reuse it for the writer.
+	cv::cvtColor(rgba, videoFrameBgr, cv::COLOR_RGBA2BGR);
+	videoWriter.write(videoFrameBgr);
+}
 
-	cv::Mat temp = cv::Mat_<cv::Vec4b>(psImage->imagePixels.getHeight(), psImage->imagePixels.getWidth());
-	temp.data = psImage->imagePixels.getData();
-	cvtColor(temp, temp, cv::COLOR_RGBA2BGR);
-	videoWriter.write(temp);
-	cvtColor(temp, temp, cv::COLOR_BGR2RGBA);
+void ofApp::releaseVideo() {
+	videoWriter.release();
+	videoPlayerCv.release();
+	videoFrameBgr.release();
+	expectedVideoFrames = 0;
+	writtenVideoFrames = 0;
+}
+
+void ofApp::finishSort(const std::string& status) {
+	releaseVideo();
+	started = false;
+	sortComplete = false;
+	sortingIndex = 0;
+	sortButton->setLabel(SORTBUTTONTITLE);
+	infoPanel->setActiveStatus(status);
+}
+
+void ofApp::exit() {
+	releaseVideo();
 }
 
 //--------------------------------------------------------------
@@ -517,8 +601,8 @@ void ofApp::loadMask(std::string fileName) {
 }
 
 void ofApp::loadImage(std::string fileName) {
-	videoPlayerCv.release();
-	videoWriter.release();
+	finishSort(IDLE);
+	currentMode = Mode::None;
 	psImage->ofImg.clear();
 	ofFilePath filePath;
 	std::string extension = filePath.getFileExt(fileName);
@@ -535,26 +619,21 @@ void ofApp::loadImage(std::string fileName) {
 	else if (std::find(videoExtensions.begin(), videoExtensions.end(), extension) != videoExtensions.end()) {
 		infoPanel->setActiveStatus("Loading Video");
 
-		if (videoPlayerCv.isOpened()) {
-			videoPlayerCv.release();
-		}
-		if (videoWriter.isOpened()) {
-			videoWriter.release();
-		}
-		bool opened = videoPlayerCv.open(imagesPath + fileName);
-		if (!videoPlayerCv.isOpened()) {
-			// Display error message to user
-			infoPanel->setActiveStatus(IDLE);
+		try {
+			openVideo(fileName);
+			if (!readVideoFrame()) {
+				throw std::runtime_error("The first video frame could not be decoded");
+			}
+			psImage->setFromMat(videoFrameBgr);
+			infoPanel->setFrameCounter(0, expectedVideoFrames);
+			releaseVideo();
+		} catch (const std::exception& error) {
+			ofLogError("Pixel Sortium") << error.what();
+			finishSort("Could not load video");
+			infoPanel->setFrameCounter(0, 0);
 			return;
 		}
-		videoPlayerCv.set(cv::CAP_PROP_POS_FRAMES, 0);
-		videoPlayerCv >> cvImg;
-		std::string type = type2str(cvImg.type());
-		cv::cvtColor(cvImg, cvImg, cv::COLOR_BGR2RGBA);
-		psImage->setFromMat(cvImg);
-		
 		currentMode = Mode::Video;
-		infoPanel->setFrameCounter(0, videoPlayerCv.get(cv::CAP_PROP_FRAME_COUNT));
 	}
 	else {
 		// Display some error message
@@ -604,6 +683,15 @@ void ofApp::start(ofxDatGuiButtonEvent e) {
 	if (currentMode == Mode::None) {
 		return;
 	}
+	if (currentMode == Mode::Video) {
+		if (started) {
+			finishSort(IDLE);
+		} else {
+			startVideo();
+		}
+		return;
+	}
+
 	started = !started;
 	if (started) {
 		infoPanel->setActiveStatus("Sorting");
@@ -612,22 +700,11 @@ void ofApp::start(ofxDatGuiButtonEvent e) {
 		if (angle != psImage->currentImageAngle) {
 			psImage->rotateImage(angle);
 		}
-		if (currentMode == Mode::Video) {
-			infoPanel->setFrameCounter(videoPlayerCv.get(cv::CAP_PROP_POS_FRAMES), videoPlayerCv.get(cv::CAP_PROP_FRAME_COUNT));
-			float fps = videoPlayerCv.get(cv::CAP_PROP_FPS);
-			videoWriter = cv::VideoWriter(imagesPath + getTimeStampedFileName(currentFileName, ".mp4", ""), cv::VideoWriter::fourcc('m', 'p', '4', 'v'), fps, cv::Size(psImage->unrotatedWidth, psImage->unrotatedHeight), true);
-		}
 	}
 	else {
-		if (currentMode == Mode::Video) {
-			infoPanel->setFrameCounter(0, 0);
-		}
 		infoPanel->setActiveStatus(IDLE);
 		sortButton->setLabel(SORTBUTTONTITLE);
-		videoWriter.release();
-		videoPlayerCv.release();
 		psImage->ofImg.clear();
-		// Display to the user that the video was saved
 	}
 }
 
@@ -1059,11 +1136,11 @@ void ofApp::dragEvent(ofDragInfo dragInfo){
 
 
 std::string ofApp::getResourcesRoot() {
-	std::string workingDirectory = std::filesystem::current_path().string();
 #ifdef _WIN64
-	workingDirectory += "/data";
+	return (ofFilePath::getCurrentExeDirFS() / "data").string();
+#else
+	return std::filesystem::current_path().string();
 #endif
-	return workingDirectory;
 }
 
 

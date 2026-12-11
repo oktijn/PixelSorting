@@ -67,9 +67,14 @@ void InfoPanel::sortTimeTaken(int milliseconds) {
 }
 
 void InfoPanel::setFrameCounter(int currentFrame, int totalFrames) {
+	if (totalFrames <= 0 || currentFrame > totalFrames) {
+		frameCount->setLabel("Frame " + ofToString(currentFrame) + "/?");
+		estTimeToCompletion->setLabel("Est Complete: ");
+		return;
+	}
 	frameCount->setLabel("Frame " + ofToString(currentFrame) + "/" + ofToString(totalFrames));
-	int secondsRemaining = getAverageSortTime() * (totalFrames - currentFrame) / 1000;
-	int minutesRemaining = secondsRemaining / 60;
+	const auto secondsRemaining = static_cast<long long>(getAverageSortTime()) * (totalFrames - currentFrame) / 1000;
+	const auto minutesRemaining = secondsRemaining / 60;
 	estTimeToCompletion->setLabel("Est Complete: " + ofToString(minutesRemaining) + "m " + ofToString(secondsRemaining % 60) + "s");
 }
 
